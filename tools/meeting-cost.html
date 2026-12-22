@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>What does this meeting cost?</title>
+<style>
+  body { font: 20px system-ui; max-width: 420px; margin: 60px auto; padding: 0 20px; }
+  input, button { font: inherit; padding: 6px 10px; }
+  input { width: 110px; }
+  #cost { font-size: 72px; font-weight: 700; }
+</style>
+<p><label>People <input id="people" type="number" value="6" min="1"></label></p>
+<p><label>Average pay per hour <input id="pay" type="number" value="40" min="0"></label></p>
+<div id="cost">0.00</div>
+<button id="go">Start</button>
+<script>
+  const $ = id => document.getElementById(id);
+  let spent = 0, last = 0, timer = null;
+  function tick() {
+    const now = Date.now();
+    spent += (now - last) / 3600000 * $('people').value * $('pay').value;
+    last = now;
+    $('cost').textContent = spent.toFixed(2);
+  }
+  $('go').onclick = () => {
+    if (timer) { tick(); clearInterval(timer); timer = null; }
+    else { last = Date.now(); timer = setInterval(tick, 200); }
+    $('go').textContent = timer ? 'Pause' : 'Start';
+  };
+</script>
+</html>

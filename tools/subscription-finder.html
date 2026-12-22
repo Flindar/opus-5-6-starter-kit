@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subscription Finder</title>
+<style>
+  :root { --ink:#17211c; --soft:#5c6b63; --line:#d9e0dc; --bg:#fff; --panel:#f3f6f4; --accent:#0b6b4f; --warn:#a33a12; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e8efeb; --soft:#9cada4; --line:#2e3a34; --bg:#121815; --panel:#1b2420; --accent:#5fd0a8; --warn:#ff9d75; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:880px; margin:0 auto; padding:40px 20px 80px; }
+  h1 { font-size:32px; line-height:1.15; margin:0 0 8px; }
+  p { margin:0 0 16px; color:var(--soft); max-width:62ch; }
+  #drop { border:2px dashed var(--line); border-radius:8px; padding:32px 20px; text-align:center; background:var(--panel); }
+  #drop.over { border-color:var(--accent); }
+  button, .pick { font:inherit; font-weight:600; border:1px solid var(--line); background:var(--bg); color:var(--ink); padding:10px 16px; border-radius:6px; cursor:pointer; display:inline-block; margin:4px; }
+  .pick { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+  .pick:focus-within, button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  input[type=file] { position:absolute; opacity:0; width:1px; height:1px; }
+  #total { font-size:44px; font-weight:700; line-height:1.1; margin:36px 0 4px; font-variant-numeric:tabular-nums; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; margin-top:20px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:10px 12px 10px 0; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { font-size:14px; color:var(--soft); font-weight:600; }
+  td.n, th.n { text-align:right; }
+  .up { color:var(--warn); font-size:14px; display:block; }
+  .old td { color:var(--soft); }
+  #msg { color:var(--warn); font-weight:600; margin-top:16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Find every subscription you still pay for</h1>
+  <p>Drop in a CSV export from your bank. The file is read on this page and is never uploaded anywhere.</p>
+  <div id="drop">
+    <label class="pick">Choose a CSV file<input type="file" id="file" accept=".csv,.txt,text/csv"></label>
+    <button id="demo" type="button">Try it with sample data</button>
+  </div>
+  <div id="msg" role="alert"></div>
+  <section id="out" hidden>
+    <div id="total"></div>
+    <p id="sub"></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Name</th><th>How often</th><th class="n">Last price</th><th class="n">Per year</th><th class="n">Payments</th><th>Last paid</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</main>
+<script>
+const DAY = 86400000;
+
+// Reads one CSV text into rows. Handles quotes and , ; or tab as separator.
+function parseCSV(text) {
+  text = text.replace(/^\uFEFF/, '');
+  const first = text.split(/\r?\n/)[0];
+  const sep = [',', ';', '\t'].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = []; let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === sep) { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.map(r => r.map(x => x.trim())).filter(r => r.some(Boolean));
+}
+
+// "1.234,56", "1,234.56", "(12.00)" and "-9,99 €" all become plain numbers.
+function parseAmount(s) {
+  if (!s || !/\d/.test(s)) return NaN;
+  const negative = /^\s*\(.*\)\s*$/.test(s) || /[-\u2212]/.test(s);
+  let t = s.replace(/[^\d.,]/g, '');
+  const dot = t.lastIndexOf('.'), comma = t.lastIndexOf(',');
+  const dec = Math.max(dot, comma);
+  if (dec >= 0 && t.length - dec - 1 <= 2) t = t.slice(0, dec).replace(/[.,]/g, '') + '.' + t.slice(dec + 1);
+  else t = t.replace(/[.,]/g, '');
+  return negative ? -Number(t) : Number(t);
+}
+
+// Day-first or month-first is decided from the whole column, not one cell.
+function parseDates(list) {
+  const parts = list.map(s => (s.match(/\d+/g) || []).slice(0, 3).map(Number));
+  const iso = parts.some(p => p[0] > 31);
+  const monthFirst = !iso && parts.some(p => p[1] > 12);
+  return parts.map(p => {
+    if (p.length < 3) return NaN;
+    let [a, b, c] = p, y, m, d;
+    if (iso) [y, m, d] = [a, b, c];
+    else if (monthFirst) [m, d, y] = [a, b, c];
+    else [d, m, y] = [a, b, c];
+    if (y < 100) y += 2000;
+    return m >= 1 && m <= 12 && d >= 1 && d <= 31 ? Date.UTC(y, m - 1, d) : NaN;
+  });
+}
+
+// "NETFLIX.COM 8842 12/03" and "Netflix.com 9917" should be one name.
+const nameKey = s => s.toLowerCase().replace(/[^\p{L}\s.&+]/gu, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+const CYCLES = [
+  { name: 'Weekly', min: 6, max: 8, perYear: 52, need: 4 },
+  { name: 'Monthly', min: 26, max: 35, perYear: 12, need: 3 },
+  { name: 'Quarterly', min: 85, max: 97, perYear: 4, need: 3 },
+  { name: 'Yearly', min: 350, max: 380, perYear: 1, need: 2 }
+];
+
+function findSubscriptions(payments) {
+  const end = payments.reduce((m, p) => Math.max(m, p.date), 0);
+  const groups = new Map();
+  for (const p of payments) {
+    const k = nameKey(p.name);
+    if (k) groups.set(k, [...(groups.get(k) || []), p]);
+  }
+  const found = [];
+  for (const list of groups.values()) {
+    const whole = checkGroup(list, end);
+    if (whole) { found.push(whole); continue; }
+    // One shop can bill two subscriptions under one name. Split by price and try again.
+    const byPrice = new Map();
+    for (const p of list) byPrice.set(p.amount, [...(byPrice.get(p.amount) || []), p]);
+    for (const part of byPrice.values()) { const s = checkGroup(part, end); if (s) found.push(s); }
+  }
+  return found.sort((a, b) => b.active - a.active || b.yearly - a.yearly);
+}
+
+// Returns a subscription if these payments repeat on a steady cycle, otherwise null.
+function checkGroup(list, end) {
+  list.sort((a, b) => a.date - b.date);
+  const gaps = list.slice(1).map((p, i) => (p.date - list[i].date) / DAY);
+  if (!gaps.length) return null;
+  const cycle = CYCLES.find(c => median(gaps) >= c.min && median(gaps) <= c.max);
+  if (!cycle || list.length < cycle.need) return null;
+  // Most gaps must fit the cycle, and prices must stay close to each other.
+  const regular = gaps.filter(g => g >= cycle.min && g <= cycle.max).length / gaps.length;
+  const mid = median(list.map(p => p.amount));
+  const steady = list.filter(p => Math.abs(p.amount - mid) <= mid * 0.35).length / list.length;
+  if (regular < 0.7 || steady < 0.8) return null;
+  const last = list.at(-1);
+  return {
+    name: last.name.replace(/\s+[\d*#/-]{3,}.*$/, ''), cycle: cycle.name, price: last.amount,
+    yearly: last.amount * cycle.perYear, count: list.length, last: last.date,
+    rise: last.amount - list[0].amount, active: (end - last.date) / DAY <= cycle.max * 1.5
+  };
+}
+
+function readPayments(text) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) throw Error('This file has no payment rows.');
+  const head = rows[0].map(h => h.toLowerCase());
+  const col = re => head.findIndex(h => re.test(h));
+  const d = col(/date/), n = col(/desc|name|merchant|payee|details|counterparty/);
+  const debit = col(/debit|money out|paid out|withdraw/), amt = debit >= 0 ? debit : col(/amount|value|sum/);
+  if (d < 0 || n < 0 || amt < 0) throw Error('I need columns for date, description and amount. Yours are: ' + rows[0].join(', '));
+  const body = rows.slice(1), dates = parseDates(body.map(r => r[d] || ''));
+  let list = body.map((r, i) => ({ date: dates[i], name: r[n] || '', amount: parseAmount(r[amt]) })).filter(p => p.date && p.amount);
+  if (list.some(p => p.amount < 0)) list = list.filter(p => p.amount < 0); // negatives are money out
+  return { list: list.map(p => ({ ...p, amount: Math.abs(p.amount) })), skipped: body.length - dates.filter((x, i) => x && parseAmount(body[i][amt])).length };
+}
+
+const $ = id => document.getElementById(id);
+const money = x => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+function show(text) {
+  $('msg').textContent = ''; $('out').hidden = true;
+  try {
+    const { list, skipped } = readPayments(text), subs = findSubscriptions(list), live = subs.filter(s => s.active);
+    if (!subs.length) throw Error('No repeating payments found in ' + list.length + ' payments. Try an export that covers at least 3 months.');
+    $('total').textContent = money(live.reduce((a, s) => a + s.yearly, 0)) + ' a year';
+    $('sub').textContent = live.length + ' active subscriptions found in ' + list.length + ' payments.' + (skipped ? ' ' + skipped + ' rows had no readable date or amount and were left out.' : '');
+    $('rows').replaceChildren(...subs.map(s => {
+      const tr = document.createElement('tr'); if (!s.active) tr.className = 'old';
+      const cells = [s.name, s.cycle, money(s.price), s.active ? money(s.yearly) : 'stopped', s.count, day(s.last)];
+      cells.forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (i > 1 && i < 5) td.className = 'n'; tr.append(td); });
+      if (s.rise > 0.005) { const e = document.createElement('span'); e.className = 'up'; e.textContent = 'up ' + money(s.rise) + ' since first payment'; tr.children[2].append(e); }
+      return tr;
+    }));
+    $('out').hidden = false;
+  } catch (e) { $('msg').textContent = e.message; }
+}
+
+// Sample data: 12 months of made-up payments, including traps the finder must not fall for.
+function sampleCSV() {
+  const out = ['Date,Description,Amount'], add = (m, d, n, a) => out.push(`2026-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')},"${n}",${a}`);
+  for (let m = 1; m <= 12; m++) {
+    add(m, 3, 'StreamBox 88' + m + '1', m < 7 ? '-11.99' : '-14.99');
+    add(m, 11, 'CloudKeep Storage', '-2.99');
+    add(m, 1, 'Salary', '3200.00');
+    if (m <= 5) add(m, 20, 'FitClub Gym', '-39.00');
+    for (const d of [4, 9, 17, 26]) add(m, d, 'Green Market', -(18 + (m * d * 7) % 71) + '.40');
+  }
+  add(2, 14, 'Dentist, Dr. Lee', '-120.00');
+  return out.join('\n');
+}
+
+$('demo').onclick = () => show(sampleCSV());
+$('file').onchange = async e => { if (e.target.files[0]) show(await e.target.files[0].text()); e.target.value = ''; };
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = async e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) show(await e.dataTransfer.files[0].text()); };
+</script>
+</body>
+</html>

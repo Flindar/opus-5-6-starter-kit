@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room Planner</title>
+<style>
+  :root { --ink:#1b2430; --soft:#5d6979; --line:#d5dbe3; --bg:#fff; --panel:#f2f5f8; --accent:#1f5fbf; --item:#cfe0f7; --bad:#c2331f; --badfill:#f7d3cd; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e6ebf2; --soft:#9aa7b8; --line:#303a47; --bg:#12171e; --panel:#1a212a; --accent:#7fb0ff; --item:#26405f; --bad:#ff8a75; --badfill:#56281f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  .app { display:grid; grid-template-columns:300px 1fr; min-height:100vh; }
+  aside { padding:28px 22px; background:var(--panel); border-right:1px solid var(--line); }
+  h1 { font-size:26px; line-height:1.2; margin:0 0 20px; }
+  fieldset { border:0; padding:0; margin:0 0 24px; }
+  legend { font-weight:600; margin-bottom:6px; padding:0; }
+  .row { display:flex; gap:8px; margin-bottom:8px; }
+  label { flex:1; font-size:14px; color:var(--soft); min-width:0; }
+  input { width:100%; font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 10px; }
+  button { font:inherit; font-weight:600; border:1px solid var(--line); background:var(--bg); color:var(--ink); padding:9px 14px; border-radius:6px; cursor:pointer; }
+  button.main { background:var(--accent); border-color:var(--accent); color:var(--bg); width:100%; }
+  button:disabled { opacity:.45; cursor:default; }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .stage { padding:24px; display:flex; flex-direction:column; min-width:0; }
+  svg { width:100%; flex:1; min-height:380px; max-height:calc(100vh - 110px); touch-action:none; }
+  .floor { fill:var(--panel); stroke:var(--ink); }
+  .grid { stroke:var(--line); }
+  .item rect { fill:var(--item); stroke:var(--accent); cursor:grab; }
+  .item.sel rect { stroke-width:5; }
+  .item.bad rect { fill:var(--badfill); stroke:var(--bad); }
+  .item text { fill:var(--ink); text-anchor:middle; dominant-baseline:middle; pointer-events:none; }
+  .item:focus { outline:none; }
+  #status { min-height:48px; margin:0 0 8px; color:var(--soft); }
+  #status.bad { color:var(--bad); font-weight:600; }
+  @media (max-width:760px) { .app { grid-template-columns:1fr; } aside { border-right:0; border-bottom:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>Will it fit in my room?</h1>
+    <fieldset><legend>Room, in cm</legend>
+      <div class="row"><label>Width<input id="rw" type="number" min="100" max="2000"></label><label>Depth<input id="rd" type="number" min="100" max="2000"></label></div>
+    </fieldset>
+    <form id="add"><fieldset><legend>Add furniture, in cm</legend>
+      <div class="row"><label>Name<input id="n" maxlength="24" placeholder="Desk" required></label></div>
+      <div class="row"><label>Width<input id="w" type="number" min="5" max="2000" required></label><label>Depth<input id="d" type="number" min="5" max="2000" required></label></div>
+      <button class="main">Add to room</button>
+    </fieldset></form>
+    <fieldset><legend>Selected piece</legend>
+      <button id="rot" type="button">Rotate</button> <button id="del" type="button">Remove</button>
+    </fieldset>
+  </aside>
+  <div class="stage">
+    <p id="status" role="status"></p>
+    <svg id="svg" aria-label="Room plan seen from above"></svg>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id), NS = 'http://www.w3.org/2000/svg';
+const KEY = 'room-planner-v1';
+const START = { w: 400, d: 300, items: [
+  { n: 'Bed', x: 0, y: 0, w: 160, d: 200 }, { n: 'Desk', x: 260, y: 0, w: 140, d: 70 }, { n: 'Wardrobe', x: 250, y: 240, w: 150, d: 60 } ] };
+let room, sel = 0;
+try { room = JSON.parse(localStorage.getItem(KEY)); } catch {}
+if (!room || !Array.isArray(room.items)) room = structuredClone(START);
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// Keeps a piece inside the walls. A piece larger than the room stays at 0 and is marked as too big.
+function keepInside(i) { i.x = clamp(i.x, 0, Math.max(0, room.w - i.w)); i.y = clamp(i.y, 0, Math.max(0, room.d - i.d)); }
+const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.d && b.y < a.y + a.d;
+const tooBig = i => i.w > room.w || i.d > room.d;
+const clash = i => room.items.filter(o => o !== i && overlap(i, o));
+
+function el(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.append(e); return e; }
+
+function draw() {
+  const s = $('svg'), focus = document.activeElement?.closest?.('.item'); s.replaceChildren();
+  const pad = Math.max(room.w, room.d) * 0.04;
+  s.setAttribute('viewBox', `${-pad} ${-pad} ${room.w + pad * 2} ${room.d + pad * 2}`);
+  el('rect', { class: 'floor', x: -4, y: -4, width: room.w + 8, height: room.d + 8, 'stroke-width': 6 }, s);
+  for (let x = 50; x < room.w; x += 50) el('line', { class: 'grid', x1: x, x2: x, y1: 0, y2: room.d }, s);
+  for (let y = 50; y < room.d; y += 50) el('line', { class: 'grid', y1: y, y2: y, x1: 0, x2: room.w }, s);
+  room.items.forEach((i, k) => {
+    const bad = tooBig(i) || clash(i).length;
+    const g = el('g', { class: 'item' + (k === sel ? ' sel' : '') + (bad ? ' bad' : ''), tabindex: 0, 'data-k': k, role: 'button', 'aria-label': `${i.n}, ${i.w} by ${i.d} cm` }, s);
+    el('rect', { x: i.x, y: i.y, width: i.w, height: i.d, rx: 4, 'stroke-width': 2 }, g);
+    const size = clamp(Math.min(i.w / (i.n.length * 0.62), i.d / 3), 7, 20);
+    el('text', { x: i.x + i.w / 2, y: i.y + i.d / 2 - size * 0.6, 'font-size': size, 'font-weight': 600 }, g).textContent = i.n;
+    el('text', { x: i.x + i.w / 2, y: i.y + i.d / 2 + size * 0.6, 'font-size': size * 0.75 }, g).textContent = `${i.w} × ${i.d}`;
+  });
+  if (focus) s.querySelector(`[data-k="${sel}"]`)?.focus();
+  status(); $('rot').disabled = $('del').disabled = !room.items[sel];
+  try { localStorage.setItem(KEY, JSON.stringify(room)); } catch {}
+}
+
+function status() {
+  const i = room.items[sel], p = $('status'); p.className = '';
+  if (!i) { p.textContent = 'Add a piece of furniture to start.'; return; }
+  if (tooBig(i)) { p.className = 'bad'; p.textContent = `${i.n} is larger than the room.`; return; }
+  const c = clash(i);
+  if (c.length) { p.className = 'bad'; p.textContent = `${i.n} overlaps ${c.map(o => o.n).join(', ')}.`; return; }
+  p.textContent = `${i.n}: ${i.x} cm to the left wall, ${room.w - i.x - i.w} cm to the right, ${i.y} cm to the top, ${room.d - i.y - i.d} cm to the bottom. Drag it, or use the arrow keys.`;
+}
+
+let drag = null;
+function point(e) { const m = $('svg').getScreenCTM().inverse(); return new DOMPoint(e.clientX, e.clientY).matrixTransform(m); }
+$('svg').addEventListener('pointerdown', e => {
+  const g = e.target.closest('.item'); if (!g) return;
+  sel = +g.dataset.k; const i = room.items[sel], p = point(e);
+  drag = { dx: p.x - i.x, dy: p.y - i.y }; $('svg').setPointerCapture(e.pointerId); draw();
+  $('svg').querySelector(`[data-k="${sel}"]`).focus(); e.preventDefault();
+});
+$('svg').addEventListener('pointermove', e => {
+  if (!drag) return; const i = room.items[sel], p = point(e);
+  i.x = Math.round(p.x - drag.dx); i.y = Math.round(p.y - drag.dy); keepInside(i); draw();
+});
+for (const t of ['pointerup', 'pointercancel']) $('svg').addEventListener(t, () => drag = null);
+$('svg').addEventListener('focusin', e => { const g = e.target.closest('.item'); if (g && +g.dataset.k !== sel) { sel = +g.dataset.k; draw(); } });
+
+function rotate() { const i = room.items[sel]; if (!i) return; [i.w, i.d] = [i.d, i.w]; keepInside(i); draw(); }
+function remove() { room.items.splice(sel, 1); sel = Math.max(0, sel - 1); draw(); }
+$('svg').addEventListener('keydown', e => {
+  const i = room.items[sel], step = e.shiftKey ? 10 : 1; if (!i) return;
+  const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (move) { i.x += move[0] * step; i.y += move[1] * step; keepInside(i); draw(); }
+  else if (e.key.toLowerCase() === 'r') rotate();
+  else if (e.key === 'Delete') remove();
+  else return;
+  e.preventDefault();
+});
+$('rot').onclick = rotate; $('del').onclick = remove;
+
+$('rw').value = room.w; $('rd').value = room.d;
+for (const [id, k] of [['rw', 'w'], ['rd', 'd']]) $(id).onchange = e => {
+  room[k] = clamp(Math.round(+e.target.value) || room[k], 100, 2000); e.target.value = room[k];
+  room.items.forEach(keepInside); draw();
+};
+$('add').onsubmit = e => {
+  e.preventDefault();
+  const i = { n: $('n').value.trim() || 'Item', w: Math.round(+$('w').value), d: Math.round(+$('d').value), x: 0, y: 0 };
+  // Look for the first free spot, 10 cm at a time.
+  search: for (let y = 0; y <= room.d - i.d; y += 10) for (let x = 0; x <= room.w - i.w; x += 10) {
+    i.x = x; i.y = y; if (!clash(i).length) break search;
+    i.x = i.y = 0;
+  }
+  sel = room.items.push(i) - 1; e.target.reset(); draw();
+};
+draw();
+</script>
+</body>
+</html>
